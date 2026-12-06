@@ -114,7 +114,7 @@ def debug_info():
         active_db_host = f"err: {e}"
 
     return jsonify({
-        "deploy_version": "v2.2-pooler-ipv4",
+        "deploy_version": "v2.3-sqlite-fallback",
         "active_db_host": active_db_host,
         "active_db_type": db_type,
         "cwd": os.getcwd(),
@@ -240,7 +240,7 @@ def _load_fastapi_app_and_client():
 
         fastapi_app_obj = backend_main_mod.app
         from fastapi.testclient import TestClient
-        test_client = TestClient(fastapi_app_obj)
+        test_client = TestClient(fastapi_app_obj, raise_server_exceptions=False)
         print("[BRIDGE] FastAPI in-process bridge loaded successfully.")
         return fastapi_app_obj, test_client
     except Exception as e:
@@ -284,8 +284,10 @@ def make_backend_request(method, path, **kwargs):
             resp = _fastapi_client.request(method, url_path, **tc_kwargs)
             if resp is not None:
                 return resp
-        except Exception:
-            pass
+        except Exception as bridge_err:
+            print(f"[BRIDGE ERROR] {method} {url_path}: {bridge_err}")
+            if not os.getenv("BACKEND_URL") and not os.getenv("API_URL"):
+                raise
 
     if "timeout" not in kwargs:
         kwargs["timeout"] = 5
@@ -509,6 +511,7 @@ def login():
         }
 
         response = None
+        bridge_error = None
         try:
             # Forward real client headers so backend can record accurate device/IP
             client_ip = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or request.headers.get("X-Real-Ip", "") or request.remote_addr or "Unknown"
@@ -519,6 +522,7 @@ def login():
             }
             response = make_backend_request("POST", "/users/login", json=payload, headers=login_headers, timeout=15)
         except Exception as e:
+            bridge_error = e
             print(f"Login connection error note: {e}")
 
         if response is not None and response.status_code == 200:
@@ -561,13 +565,23 @@ def login():
 
 
         if response is not None:
-            try:
-                error_msg = response.json().get("detail", "Invalid Employee ID or Password.")
-            except Exception:
-                error_msg = "Invalid Employee ID or Password."
-            flash(error_msg, "danger")
+            if response.status_code >= 500:
+                try:
+                    detail = response.json().get("detail")
+                except Exception:
+                    detail = None
+                flash(detail or "Server error while connecting to the database. Please try again shortly.", "danger")
+            else:
+                try:
+                    error_msg = response.json().get("detail", "Invalid Employee ID or Password.")
+                except Exception:
+                    error_msg = "Invalid Employee ID or Password."
+                flash(error_msg, "danger")
         else:
-            flash("Backend connection error. Ensure FastAPI server is running.", "danger")
+            if _fastapi_client is not None:
+                flash(f"Backend error during sign in: {bridge_error or 'Unable to process request.'}", "danger")
+            else:
+                flash("Backend connection error. Ensure FastAPI server is running.", "danger")
 
     return render_template("login.html")
 

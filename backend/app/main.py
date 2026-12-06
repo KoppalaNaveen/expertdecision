@@ -1,9 +1,11 @@
 # Expert Decision Replay Platform Main Entry
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+import traceback
 
 from app.database.base import Base
-from app.database.connection import engine
+from app.database.connection import engine, ensure_user_schema_columns
 
 # Import all models
 from app import models
@@ -34,6 +36,15 @@ app = FastAPI(
     version="1.0.0",
     description="A centralized platform for managing organizational decisions."
 )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    traceback.print_exc()
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Internal server error: {type(exc).__name__}"}
+    )
 
 @app.on_event("startup")
 def startup_db_init():

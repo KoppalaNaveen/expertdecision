@@ -60,37 +60,78 @@ else:
     print("[DB] Using default production Supabase IPv4 Connection Pooler")
 
 # Force psycopg2 dialect - prevents SQLAlchemy 2.x from trying psycopg (v3) on Python 3.14
-if DATABASE_URL.startswith("postgresql://"):
-    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
-elif DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg2://", 1)
+def _normalize_postgres_url(url: str) -> str:
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg2://", 1)
+    return url
 
-# Create PostgreSQL engine - ALWAYS (never fall back to SQLite in production)
-print(f"[DB] Connecting to PostgreSQL database...")
-engine = create_engine(
-    DATABASE_URL,
-    pool_size=10,
-    max_overflow=20,
-    pool_timeout=30,
-    pool_recycle=300,
-    pool_pre_ping=True,
-    connect_args={"sslmode": "require", "connect_timeout": 30}
-)
 
-# Verify connection at startup (non-blocking - engine uses pre_ping for auto-reconnect)
-import time
-for attempt in range(1, 4):
-    try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
+def _is_fatal_db_error(err: Exception) -> bool:
+    msg = str(err).lower()
+    return any(tok in msg for tok in (
+        "enotfound",
+        "tenant/user",
+        "password authentication failed",
+        "does not exist",
+        "could not translate host name",
+        "name or service not known",
+    ))
+
+
+def _init_database_engine():
+    """
+    Initialize PostgreSQL engine if reachable, or cleanly fall back to local SQLite
+    so the application remains operational when the remote DB is unavailable.
+    """
+    if raw_env_url and raw_env_url.strip().lower().startswith("sqlite"):
+        sqlite_url = raw_env_url.strip()
+        if sqlite_url == "sqlite:///edrp.db":
+            sqlite_url = _get_local_sqlite_url()
+        print(f"[DB] Using configured SQLite database: {sqlite_url}")
+        return sqlite_url, create_engine(sqlite_url, connect_args={"check_same_thread": False})
+
+    pg_url = _normalize_postgres_url(DATABASE_URL)
+    print("[DB] Connecting to PostgreSQL database...")
+    pg_engine = create_engine(
+        pg_url,
+        pool_size=10,
+        max_overflow=20,
+        pool_timeout=15,
+        pool_recycle=300,
+        pool_pre_ping=True,
+        connect_args={"sslmode": "require", "connect_timeout": 5}
+    )
+
+    import time
+    last_err = None
+    for attempt in range(1, 3):
+        try:
+            with pg_engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
             print(f"[DB] PostgreSQL connection VERIFIED (attempt {attempt})")
-        break
-    except Exception as db_err:
-        print(f"[DB] Connection verification attempt {attempt}: {db_err}")
-        if attempt < 3:
-            time.sleep(2)
-        else:
-            print("[DB] Startup verification failed but engine created with pool_pre_ping=True (will auto-reconnect on first query)")
+            return pg_url, pg_engine
+        except Exception as db_err:
+            last_err = db_err
+            print(f"[DB] PostgreSQL connection attempt {attempt} failed: {db_err}")
+            if _is_fatal_db_error(db_err):
+                break
+            if attempt < 2:
+                time.sleep(1)
+
+    try:
+        pg_engine.dispose()
+    except Exception:
+        pass
+
+    sqlite_url = _get_local_sqlite_url()
+    print(f"[DB] PostgreSQL unavailable ({last_err}). Falling back to local SQLite: {sqlite_url}")
+    sqlite_engine = create_engine(sqlite_url, connect_args={"check_same_thread": False})
+    return sqlite_url, sqlite_engine
+
+
+DATABASE_URL, engine = _init_database_engine()
 
 SessionLocal = sessionmaker(
     autocommit=False,
@@ -265,6 +306,12 @@ def ensure_user_schema_columns():
 
     # Schema column verification complete - never re-seed deleted users or decisions
     pass
+
+
+try:
+    ensure_user_schema_columns()
+except Exception as _schema_boot_err:
+    print(f"[DB] Schema initialization note: {_schema_boot_err}")
 
 
 def get_db():
