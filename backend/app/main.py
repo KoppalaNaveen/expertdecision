@@ -41,9 +41,15 @@ app = FastAPI(
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     traceback.print_exc()
+    detail = f"Internal server error: {type(exc).__name__}"
+    if hasattr(exc, "errors"):
+        try:
+            detail = f"{detail}: {exc.errors()}"
+        except Exception:
+            pass
     return JSONResponse(
         status_code=500,
-        content={"detail": f"Internal server error: {type(exc).__name__}"}
+        content={"detail": detail}
     )
 
 @app.on_event("startup")

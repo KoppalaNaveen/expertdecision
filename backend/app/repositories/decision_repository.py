@@ -447,6 +447,7 @@ class DecisionRepository:
                 )
                 db.add(log_entry)
                 db.commit()
+                db.refresh(db_decision)
             except Exception:
                 db.rollback()
 

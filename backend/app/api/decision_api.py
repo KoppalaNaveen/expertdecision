@@ -92,10 +92,17 @@ def get_all_decisions(
 ):
     return DecisionService.get_all_decisions(db, user_id=user_id, role_name=role_name, status=status, scope=scope)
 
-@router.get("/{decision_id}", response_model=DecisionFullResponse)
+@router.get("/{decision_id}")
 def get_decision(decision_id: int, user_id: int = None, db: Session = Depends(get_db)):
-    # First check if decision exists at all
     from app.models.decision import Decision as DecisionModel
+    from app.schemas.review import ReviewResponse
+    from app.schemas.alternative import AlternativeResponse
+    from app.schemas.decision import (
+        AttachmentResponse,
+        DiscussionThreadResponse,
+        MeetingNoteResponse,
+    )
+
     exists = db.query(DecisionModel).filter(DecisionModel.id == decision_id).first()
     if not exists:
         raise HTTPException(status_code=404, detail="Decision not found.")
@@ -106,7 +113,25 @@ def get_decision(decision_id: int, user_id: int = None, db: Session = Depends(ge
         decision = DecisionService.get_decision_by_id(db, decision_id, user_id=None)
     if not decision:
         raise HTTPException(status_code=404, detail="Decision not found.")
-    return decision
+
+    base = DecisionResponse.model_validate(decision).model_dump()
+
+    def _safe_list(items, schema_cls):
+        out = []
+        for item in (items or []):
+            try:
+                out.append(schema_cls.model_validate(item).model_dump())
+            except Exception:
+                pass
+        return out
+
+    base["alternatives"] = _safe_list(getattr(decision, "alternatives", []), AlternativeResponse)
+    base["reviews"] = _safe_list(getattr(decision, "reviews", []), ReviewResponse)
+    base["attachments"] = _safe_list(getattr(decision, "attachments", []), AttachmentResponse)
+    base["threads"] = _safe_list(getattr(decision, "threads", []), DiscussionThreadResponse)
+    base["meeting_notes"] = _safe_list(getattr(decision, "meeting_notes", []), MeetingNoteResponse)
+    base["versions"] = _safe_list(getattr(decision, "versions", []), DecisionVersionResponse)
+    return base
 
 @router.get("/{decision_id}/versions")
 def get_decision_versions(decision_id: int, user_id: int = None, db: Session = Depends(get_db)):

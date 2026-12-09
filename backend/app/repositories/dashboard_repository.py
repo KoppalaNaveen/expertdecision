@@ -10,15 +10,30 @@ from app.models.replay import Replay
 from app.models.activity_log import ActivityLog
 
 
+def _normalize_dt(dt) -> datetime:
+    """Normalize any datetime (naive, aware, ISO string, or None) to UTC-aware datetime."""
+    if dt is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+        except Exception:
+            return datetime.min.replace(tzinfo=timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 def _time_ago(dt) -> str:
     """Convert a datetime to a human-readable 'X min/hr ago' string."""
     if dt is None:
         return "—"
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+    norm = _normalize_dt(dt)
+    if norm == datetime.min.replace(tzinfo=timezone.utc) and not isinstance(dt, datetime):
+        return "—"
     now = datetime.now(timezone.utc)
-    diff = now - dt
-    seconds = int(diff.total_seconds())
+    diff = now - norm
+    seconds = max(0, int(diff.total_seconds()))
     if seconds < 60:
         return f"{seconds} sec ago"
     elif seconds < 3600:
@@ -95,17 +110,18 @@ def _build_decision_activities(db: Session, user_id: int, role_name: str, team_u
             k_approved = f"dec_approved_{d.id}"
             if k_approved not in seen_keys:
                 seen_keys.add(k_approved)
+                ev_dt = getattr(d, 'updated_at', None) or d.created_at
                 activities.append({
                     "user_name": "Governance Board" if not is_me else "Decision Update",
                     "action": f"Decision accepted & approved: {title_snippet}",
                     "module": "Decisions",
-                    "time_ago": _time_ago(getattr(d, 'updated_at', None) or d.created_at),
-                    "created_at_str": (getattr(d, 'updated_at', None) or d.created_at).strftime("%b %d, %Y %I:%M %p") if (getattr(d, 'updated_at', None) or d.created_at) else "",
+                    "time_ago": _time_ago(ev_dt),
+                    "created_at_str": _normalize_dt(ev_dt).strftime("%b %d, %Y %I:%M %p") if ev_dt else "",
                     "severity": "Info",
                     "icon": "check-circle-2",
                     "icon_color": "#10B981",
                     "bg_color": "#ECFDF5",
-                    "raw_dt": getattr(d, 'updated_at', None) or d.created_at or datetime.min.replace(tzinfo=timezone.utc)
+                    "raw_dt": _normalize_dt(ev_dt)
                 })
         elif st in ("pending", "in review", "under review", "pending review"):
             k_pending = f"dec_pending_{d.id}"
@@ -116,28 +132,29 @@ def _build_decision_activities(db: Session, user_id: int, role_name: str, team_u
                     "action": f"Submitted decision for formal review: {title_snippet}",
                     "module": "Decisions",
                     "time_ago": _time_ago(d.created_at),
-                    "created_at_str": d.created_at.strftime("%b %d, %Y %I:%M %p") if d.created_at else "",
+                    "created_at_str": _normalize_dt(d.created_at).strftime("%b %d, %Y %I:%M %p") if d.created_at else "",
                     "severity": "Info",
                     "icon": "clock",
                     "icon_color": "#F59E0B",
                     "bg_color": "#FFFBEB",
-                    "raw_dt": d.created_at or datetime.min.replace(tzinfo=timezone.utc)
+                    "raw_dt": _normalize_dt(d.created_at)
                 })
         elif st == "rejected":
             k_rej = f"dec_rejected_{d.id}"
             if k_rej not in seen_keys:
                 seen_keys.add(k_rej)
+                ev_dt = getattr(d, 'updated_at', None) or d.created_at
                 activities.append({
                     "user_name": "Reviewer",
                     "action": f"Decision rejected with feedback: {title_snippet}",
                     "module": "Decisions",
-                    "time_ago": _time_ago(getattr(d, 'updated_at', None) or d.created_at),
-                    "created_at_str": (getattr(d, 'updated_at', None) or d.created_at).strftime("%b %d, %Y %I:%M %p") if (getattr(d, 'updated_at', None) or d.created_at) else "",
+                    "time_ago": _time_ago(ev_dt),
+                    "created_at_str": _normalize_dt(ev_dt).strftime("%b %d, %Y %I:%M %p") if ev_dt else "",
                     "severity": "Warning",
                     "icon": "x-circle",
                     "icon_color": "#EF4444",
                     "bg_color": "#FEF2F2",
-                    "raw_dt": getattr(d, 'updated_at', None) or d.created_at or datetime.min.replace(tzinfo=timezone.utc)
+                    "raw_dt": _normalize_dt(ev_dt)
                 })
 
         # Decision created event
@@ -149,12 +166,12 @@ def _build_decision_activities(db: Session, user_id: int, role_name: str, team_u
                 "action": f"Created new decision: {title_snippet}",
                 "module": "Decisions",
                 "time_ago": _time_ago(d.created_at),
-                "created_at_str": d.created_at.strftime("%b %d, %Y %I:%M %p") if d.created_at else "",
+                "created_at_str": _normalize_dt(d.created_at).strftime("%b %d, %Y %I:%M %p") if d.created_at else "",
                 "severity": "Info",
                 "icon": "file-plus",
                 "icon_color": "#2563EB",
                 "bg_color": "#EFF6FF",
-                "raw_dt": d.created_at or datetime.min.replace(tzinfo=timezone.utc)
+                "raw_dt": _normalize_dt(d.created_at)
             })
 
     # 2. Look for explicit non-auth decision audit logs from ActivityLog
@@ -214,18 +231,18 @@ def _build_decision_activities(db: Session, user_id: int, role_name: str, team_u
                     "action": act_text,
                     "module": _module_for_action(act_text),
                     "time_ago": time_str,
-                    "created_at_str": log.created_at.strftime("%b %d, %Y %I:%M %p") if log.created_at else "",
+                    "created_at_str": _normalize_dt(log.created_at).strftime("%b %d, %Y %I:%M %p") if log.created_at else "",
                     "severity": _severity_for_action(act_text),
                     "icon": icon,
                     "icon_color": icon_color,
                     "bg_color": bg_color,
-                    "raw_dt": log.created_at or datetime.min.replace(tzinfo=timezone.utc)
+                    "raw_dt": _normalize_dt(log.created_at)
                 })
     except Exception as e:
         print(f"[TIMELINE AUDIT ERROR] {e}")
 
-    # Sort all by datetime descending
-    activities.sort(key=lambda a: a.get("raw_dt") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    # Sort all by datetime descending (all raw_dt values are UTC-aware)
+    activities.sort(key=lambda a: _normalize_dt(a.get("raw_dt")), reverse=True)
     return activities[:limit]
 
 
@@ -325,7 +342,7 @@ class DashboardRepository:
                 else:
                     approver_display = creator.full_name if creator else "System"
 
-                created_at_str = d.created_at.strftime("%b %d, %Y") if d.created_at else "—"
+                created_at_str = _normalize_dt(d.created_at).strftime("%b %d, %Y") if d.created_at else "—"
                 recent_decisions.append({
                     "id": d.id,
                     "title": d.title,
@@ -351,7 +368,8 @@ class DashboardRepository:
                         "comments": r.comments or ("Awaiting reviewer feedback" if is_owner else "Pending review action"),
                         "time_ago": _time_ago(getattr(r, 'reviewed_at', None) or d.created_at)
                     })
-            recent_replays = db.query(Replay).order_by(Replay.id.desc()).limit(5).all()
+            recent_replays_raw = db.query(Replay).order_by(Replay.id.desc()).limit(5).all()
+            recent_replays = [{"id": rp.id, "decision_id": rp.decision_id, "action": rp.action} for rp in recent_replays_raw]
 
             # Recent new users
             recent_users_raw_query = sorted(all_users_list, key=lambda u: u.id, reverse=True)[:4]
@@ -403,9 +421,7 @@ class DashboardRepository:
 
             for d in all_decisions_list:
                 if d.created_at:
-                    dt = d.created_at
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=timezone.utc)
+                    dt = _normalize_dt(d.created_at)
                     months_diff = (now_dt.year - dt.year) * 12 + (now_dt.month - dt.month)
                     if 0 <= months_diff < 6:
                         idx = 5 - months_diff
@@ -549,8 +565,8 @@ class DashboardRepository:
                     "requester_name": author_name,
                     "reviewer_name": reviewer_name,
                     "category_name": d.category.name if d.category else (d.department or "General"),
-                    "created_at_str": d.created_at.strftime("%b %d, %Y") if d.created_at else "—",
-                    "updated_at_str": getattr(d, 'updated_at', None).strftime("%b %d, %Y") if getattr(d, 'updated_at', None) else (d.created_at.strftime("%b %d, %Y") if d.created_at else "—"),
+                    "created_at_str": _normalize_dt(d.created_at).strftime("%b %d, %Y") if d.created_at else "—",
+                    "updated_at_str": _normalize_dt(getattr(d, 'updated_at', None)).strftime("%b %d, %Y") if getattr(d, 'updated_at', None) else (_normalize_dt(d.created_at).strftime("%b %d, %Y") if d.created_at else "—"),
                     "time_ago": _time_ago(d.created_at)
                 })
 
@@ -574,7 +590,8 @@ class DashboardRepository:
                         "priority": priority,
                         "time_ago": _time_ago(getattr(r, "reviewed_at", None))
                     })
-            recent_replays = db.query(Replay).filter(Replay.performed_by.in_(team_users)).order_by(Replay.id.desc()).limit(5).all()
+            recent_replays_raw = db.query(Replay).filter(Replay.performed_by.in_(team_users)).order_by(Replay.id.desc()).limit(5).all()
+            recent_replays = [{"id": rp.id, "decision_id": rp.decision_id, "action": rp.action} for rp in recent_replays_raw]
             
             total_t = max(total_decisions, 1)
             approval_flow = [
@@ -662,7 +679,8 @@ class DashboardRepository:
                 if len(recent_reviews) >= 4:
                     break
             
-            recent_replays = db.query(Replay).filter(Replay.performed_by == user_id).order_by(Replay.id.desc()).limit(5).all()
+            recent_replays_raw = db.query(Replay).filter(Replay.performed_by == user_id).order_by(Replay.id.desc()).limit(5).all()
+            recent_replays = [{"id": rp.id, "decision_id": rp.decision_id, "action": rp.action} for rp in recent_replays_raw]
             
             # Decision-centric employee / reviewer activity timeline
             emp_team_users = [u.id for u in db.query(User).filter(User.team_id == user.team_id).all()] if user.team_id else [user_id]
@@ -683,7 +701,8 @@ class DashboardRepository:
                 "System Update": "info"
             }
             n_type = type_mapping.get(n.notification_type, "info")
-            if "fail" in n.message.lower() or "denied" in n.message.lower():
+            msg_text = n.message or ""
+            if "fail" in msg_text.lower() or "denied" in msg_text.lower():
                 n_type = "error"
                 
             recent_notifications.append({

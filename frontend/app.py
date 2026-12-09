@@ -114,7 +114,7 @@ def debug_info():
         active_db_host = f"err: {e}"
 
     return jsonify({
-        "deploy_version": "v2.3-sqlite-fallback",
+        "deploy_version": "v2.4-dashboard-decisions-fix",
         "active_db_host": active_db_host,
         "active_db_type": db_type,
         "cwd": os.getcwd(),
@@ -1198,9 +1198,15 @@ def api_dashboard(user_id=None):
     if not user_id:
         user_id = session.get("user_id", 1)
     try:
-        response = make_backend_request("GET", f"/dashboard/{user_id}", timeout=5)
+        headers = {"Authorization": f"Bearer {session['token']}"} if "token" in session else {}
+        response = make_backend_request("GET", f"/dashboard/{user_id}", headers=headers, timeout=10)
         if response is not None and response.status_code == 200:
             return jsonify(response.json()), 200
+        if response is not None:
+            try:
+                return jsonify(response.json()), response.status_code
+            except Exception:
+                pass
         return jsonify({"detail": "Error loading dashboard"}), response.status_code if response else 500
     except Exception as e:
         return jsonify({"detail": str(e)}), 500
@@ -1456,7 +1462,16 @@ def dashboard():
             if fallback_resp is not None and fallback_resp.status_code == 200:
                 dashboard = fallback_resp.json()
             else:
-                flash("Backend service returned an error. Showing offline dashboard view.", "warning")
+                err_detail = None
+                for r in (response, fallback_resp):
+                    if r is not None:
+                        try:
+                            err_detail = r.json().get("detail")
+                            if err_detail:
+                                break
+                        except Exception:
+                            pass
+                flash(err_detail or "Backend service returned an error. Showing offline dashboard view.", "warning")
     except Exception as e:
         print(f"[FRONTEND DASHBOARD REQ ERR] {e}")
         try:
@@ -1464,7 +1479,10 @@ def dashboard():
             if fallback_resp is not None and fallback_resp.status_code == 200:
                 dashboard = fallback_resp.json()
         except Exception:
-            flash("Backend server is unreachable. Please ensure the backend is running.", "warning")
+            if _fastapi_client is not None:
+                flash(f"Dashboard load error: {e}", "warning")
+            else:
+                flash("Backend server is unreachable. Please ensure the backend is running.", "warning")
 
 
     role = (session.get("role_name") or "Employee").strip()

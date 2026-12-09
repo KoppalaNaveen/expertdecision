@@ -309,9 +309,7 @@
 
 <script>
 const USER_ID = parseInt("{{ session.get('user_id', 1) }}", 10) || 1;
-const API_URL = (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") 
-    ? `${window.location.protocol}//${window.location.hostname}:8000` 
-    : window.location.origin;
+const API_URL = "/api";
 
 let liveUsersCache = [];
 let activeRecipientType = "Employee";
